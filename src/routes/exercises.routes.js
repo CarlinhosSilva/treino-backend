@@ -1,19 +1,19 @@
-import { access, rename, unlink } from 'node:fs/promises'
+import { access, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { Router } from 'express'
 import { fileTypeFromFile } from 'file-type'
 import multer from 'multer'
-import { join } from 'node:path'
 import { pool } from '../db.js'
 import { asyncHandler } from '../middleware/asyncHandler.js'
 import { authenticate, requireRole } from '../middleware/authenticate.js'
 import { emitDashboardUpdated } from '../services/realtimeServer.js'
 import {
   createVideoFilename,
+  deleteVideoFile,
+  getVideoDelivery,
   removeTemporaryVideo,
+  saveVideoFile,
   temporaryVideoDirectory,
-  videoDirectory,
-  videoPath,
 } from '../services/videoStorage.js'
 
 const router = Router()
@@ -104,11 +104,9 @@ router.delete('/:exerciseId', authenticate, requireRole('teacher'), asyncHandler
 
   if (videoPathToDelete) {
     try {
-      await unlink(videoPath(videoPathToDelete))
+      await deleteVideoFile(videoPathToDelete)
     } catch (error) {
-      if (error.code !== 'ENOENT') {
-        console.error('Não foi possível remover vídeo após excluir exercício:', error)
-      }
+      console.error('Não foi possível remover vídeo após excluir exercício:', error)
     }
   }
   emitDashboardUpdated(req.user.id)
@@ -147,8 +145,8 @@ router.post(
       }
 
       const filename = createVideoFilename(detectedType.ext)
-      savedPath = join(videoDirectory, filename)
-      await rename(temporaryPath, savedPath)
+      await saveVideoFile(temporaryPath, filename, detectedType.mime)
+      savedPath = filename
       temporaryPath = null
 
       try {
@@ -166,7 +164,7 @@ router.post(
         }
       } catch (error) {
         try {
-          await unlink(savedPath)
+          await deleteVideoFile(savedPath)
         } catch (cleanupError) {
           console.error('Não foi possível remover vídeo após falha ao salvar:', cleanupError)
         }
@@ -175,11 +173,9 @@ router.post(
 
       if (req.exercise.videoPath) {
         try {
-          await unlink(videoPath(req.exercise.videoPath))
+          await deleteVideoFile(req.exercise.videoPath)
         } catch (error) {
-          if (error.code !== 'ENOENT') {
-            console.error('Não foi possível remover o vídeo substituído:', error)
-          }
+          console.error('Não foi possível remover o vídeo substituído:', error)
         }
       }
       const assignmentResult = await pool.query(
@@ -212,9 +208,11 @@ router.get('/library/:exerciseId/video', authenticate, asyncHandler(async (req, 
   const video = result.rows[0]
   if (!video) return res.status(404).json({ error: 'Vídeo não encontrado.' })
 
-  const filePath = videoPath(video.videoPath)
+  const delivery = await getVideoDelivery(video.videoPath)
+  if (delivery.url) return res.redirect(302, delivery.url)
+
   try {
-    await access(filePath)
+    await access(delivery.path)
   } catch (error) {
     if (error.code === 'ENOENT') {
       return res.status(404).json({ error: 'O arquivo de vídeo não está disponível.' })
@@ -224,7 +222,7 @@ router.get('/library/:exerciseId/video', authenticate, asyncHandler(async (req, 
 
   res.setHeader('Content-Type', video.videoMime)
   res.setHeader('X-Content-Type-Options', 'nosniff')
-  return res.sendFile(filePath, (error) => {
+  return res.sendFile(delivery.path, (error) => {
     if (error) next(error)
   })
 }))
@@ -265,8 +263,8 @@ router.post(
       }
 
       const filename = createVideoFilename(detectedType.ext)
-      savedPath = join(videoDirectory, filename)
-      await rename(temporaryPath, savedPath)
+      await saveVideoFile(temporaryPath, filename, detectedType.mime)
+      savedPath = filename
       temporaryPath = null
 
       let updated
@@ -289,7 +287,7 @@ router.post(
         }
       } catch (error) {
         try {
-          await unlink(savedPath)
+          await deleteVideoFile(savedPath)
         } catch (cleanupError) {
           console.error('Não foi possível remover vídeo após falha ao salvar:', cleanupError)
         }
@@ -298,11 +296,9 @@ router.post(
 
       if (req.exercise.videoPath) {
         try {
-          await unlink(videoPath(req.exercise.videoPath))
+          await deleteVideoFile(req.exercise.videoPath)
         } catch (error) {
-          if (error.code !== 'ENOENT') {
-            console.error('Não foi possível remover o vídeo substituído:', error)
-          }
+          console.error('Não foi possível remover o vídeo substituído:', error)
         }
       }
       const assignmentResult = await pool.query(
@@ -348,9 +344,11 @@ router.get('/:exerciseId/video', authenticate, asyncHandler(async (req, res, nex
   const video = result.rows[0]
   if (!video) return res.status(404).json({ error: 'Vídeo não encontrado.' })
 
-  const filePath = videoPath(video.videoPath)
+  const delivery = await getVideoDelivery(video.videoPath)
+  if (delivery.url) return res.redirect(302, delivery.url)
+
   try {
-    await access(filePath)
+    await access(delivery.path)
   } catch (error) {
     if (error.code === 'ENOENT') {
       return res.status(404).json({ error: 'O arquivo de vídeo não está disponível.' })
@@ -360,7 +358,7 @@ router.get('/:exerciseId/video', authenticate, asyncHandler(async (req, res, nex
 
   res.setHeader('Content-Type', video.videoMime)
   res.setHeader('X-Content-Type-Options', 'nosniff')
-  return res.sendFile(filePath, (error) => {
+  return res.sendFile(delivery.path, (error) => {
     if (error) next(error)
   })
 }))

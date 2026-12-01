@@ -16,7 +16,7 @@ try {
     console.log(`API de treinos disponível na porta ${env.port}.`)
   })
 } catch (error) {
-  console.error('Não foi possível iniciar a API. Verifique o PostgreSQL e os diretórios de mídia.', error)
+  console.error('Não foi possível iniciar a API. Verifique o PostgreSQL e o armazenamento de mídia.', error)
   process.exitCode = 1
   await pool.end()
 }

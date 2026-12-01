@@ -1,4 +1,4 @@
-import { access, unlink, writeFile } from 'node:fs/promises'
+import { access } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import bcrypt from 'bcryptjs'
 import { fileTypeFromBuffer } from 'file-type'
@@ -11,8 +11,9 @@ import { asyncHandler } from '../middleware/asyncHandler.js'
 import { authenticate } from '../middleware/authenticate.js'
 import {
   createProfilePhotoFilename,
-  ensureProfilePhotoDirectory,
-  profilePhotoPath,
+  deleteProfilePhoto,
+  getProfilePhotoDelivery,
+  saveProfilePhoto,
 } from '../services/profilePhotoStorage.js'
 
 const router = Router()
@@ -47,11 +48,11 @@ function handlePhotoUpload(req, res, next) {
   })
 }
 
-async function removeProfilePhotoFile(path, context) {
+async function removeProfilePhotoFile(filename, context) {
   try {
-    await unlink(path)
+    await deleteProfilePhoto(filename)
   } catch (error) {
-    if (error.code !== 'ENOENT') console.error(context, error)
+    console.error(context, error)
   }
 }
 
@@ -246,9 +247,13 @@ router.get('/profile/photo', authenticate, asyncHandler(async (req, res, next) =
   const filename = result.rows[0]?.profile_photo_path
   if (!filename) return res.status(404).json({ error: 'Foto de perfil não encontrada.' })
 
-  const path = profilePhotoPath(filename)
+  const delivery = await getProfilePhotoDelivery(filename)
+  res.setHeader('Cache-Control', 'private, no-store')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  if (delivery.url) return res.redirect(302, delivery.url)
+
   try {
-    await access(path)
+    await access(delivery.path)
   } catch (error) {
     if (error.code === 'ENOENT') {
       return res.status(404).json({ error: 'Foto de perfil não encontrada.' })
@@ -256,9 +261,7 @@ router.get('/profile/photo', authenticate, asyncHandler(async (req, res, next) =
     throw error
   }
 
-  res.setHeader('Cache-Control', 'private, no-store')
-  res.setHeader('X-Content-Type-Options', 'nosniff')
-  return res.sendFile(path, (error) => {
+  return res.sendFile(delivery.path, (error) => {
     if (error) next(error)
   })
 }))
@@ -276,16 +279,14 @@ router.put(
       return res.status(400).json({ error: 'O arquivo não é uma foto JPEG, PNG ou WebP válida.' })
     }
 
-    await ensureProfilePhotoDirectory()
     const filename = createProfilePhotoFilename(extension)
-    const newPath = profilePhotoPath(filename)
-    await writeFile(newPath, req.file.buffer, { flag: 'wx' })
+    await saveProfilePhoto(filename, req.file.buffer, detectedType.mime)
 
     let client
     try {
       client = await pool.connect()
     } catch (error) {
-      await removeProfilePhotoFile(newPath, 'Não foi possível remover foto após falha ao conectar ao banco:')
+      await removeProfilePhotoFile(filename, 'Não foi possível remover foto após falha ao conectar ao banco:')
       throw error
     }
     let previousFilename
@@ -309,20 +310,20 @@ router.put(
       }
     } catch (error) {
       await client.query('ROLLBACK')
-      await removeProfilePhotoFile(newPath, 'Não foi possível remover foto após falha ao salvar:')
+      await removeProfilePhotoFile(filename, 'Não foi possível remover foto após falha ao salvar:')
       throw error
     } finally {
       client.release()
     }
 
     if (!userExists) {
-      await removeProfilePhotoFile(newPath, 'Não foi possível remover foto de perfil sem conta associada:')
+      await removeProfilePhotoFile(filename, 'Não foi possível remover foto de perfil sem conta associada:')
       return res.status(404).json({ error: 'Conta não encontrada.' })
     }
 
     if (previousFilename) {
       await removeProfilePhotoFile(
-        profilePhotoPath(previousFilename),
+        previousFilename,
         'Não foi possível remover a foto de perfil substituída:',
       )
     }
